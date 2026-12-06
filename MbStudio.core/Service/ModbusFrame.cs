@@ -14,11 +14,20 @@ namespace MbStudio.core.Service
         public byte ExceptionCode { get; }
         //正确数据
         public ushort[] Register { get; }
+        //线圈/离散输入（01、02 用）：位打包反解出来的结果
+        public bool[] Coils { get; }
+
         public ModbusFrame(bool isException, byte exceptionCode, ushort[] register)
+            : this(isException, exceptionCode, register, Array.Empty<bool>())
+        {
+        }
+
+        public ModbusFrame(bool isException, byte exceptionCode, ushort[] register, bool[] coils)
         {
             IsException = isException;
             ExceptionCode = exceptionCode;
             Register = register;
+            Coils = coils;
         }
     }
 }

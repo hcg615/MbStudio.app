@@ -1,0 +1,248 @@
+using MbStudio.core.Interface;
+using System.Diagnostics;
+using System.IO;
+
+namespace MbStudio.core.Service
+{
+    /// <summary>
+    /// RTU 主站：把「一次业务请求」翻译成「一问一答 + 校验 + 重试」。
+    /// 串行化（lock）是必须的：RS485 半双工，同一时刻只能有一个请求在线上，
+    /// UI 的手动读和后台轮询会并发调用，不加锁就会两帧叠在一起。
+    /// </summary>
+    public sealed class ModbusRtuMaster : IModbusMaster
+    {
+        private const int MaxAduLength = 260;
+        private const int RetryIntervalMs = 30;
+
+        private readonly IModbusTransport _transport;
+        private readonly IModbusFrameCodec _codec;
+        private readonly object _sync = new();
+        private readonly int _retries;
+
+        public ModbusRtuMaster(IModbusTransport transport, IModbusFrameCodec codec, int retries = 1)
+        {
+            _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+            _codec = codec ?? throw new ArgumentNullException(nameof(codec));
+            _retries = Math.Max(0, retries);
+        }
+
+        // ---- 统计与诊断（给状态栏和报文框用）----
+        public int SuccessCount { get; private set; }
+        public int FailCount { get; private set; }
+        public double LastElapsedMs { get; private set; }
+        public string LastRequestHex { get; private set; } = string.Empty;
+        public string LastResponseHex { get; private set; } = string.Empty;
+        public string LastError { get; private set; } = string.Empty;
+
+        // ================= 读 =================
+
+        public ushort[] ReadHoldingRegisters(byte slaveId, ushort startAddress, ushort quantity)
+            => ReadRegisters(slaveId, 0x03, startAddress, quantity);
+
+        public ushort[] ReadInputRegisters(byte slaveId, ushort startAddress, ushort quantity)
+            => ReadRegisters(slaveId, 0x04, startAddress, quantity);
+
+        public bool[] ReadCoils(byte slaveId, ushort startAddress, ushort quantity)
+            => throw new NotSupportedException(
+                "01/02 的位打包解析还没实现：在 Parse 里加 (func is 0x01 or 0x02) 分支、" +
+                "给 ModbusFrame 加 bool[] Coils 之后，把这里改成读取 frame.Coils 即可。");
+
+        public bool[] ReadDiscreteInputs(byte slaveId, ushort startAddress, ushort quantity)
+            => throw new NotSupportedException(
+                "01/02 的位打包解析还没实现，同上。");
+
+        private ushort[] ReadRegisters(byte slaveId, byte functionCode, ushort startAddress, ushort quantity)
+        {
+            if (quantity is < 1 or > 125)
+                throw new ArgumentOutOfRangeException(nameof(quantity), "03/04 单次最多读 125 个寄存器");
+
+            byte[] request = _codec.BuildReadHoldingRegisters(slaveId, functionCode, startAddress, quantity);
+            ModbusFrame frame = ExecuteRead(request, slaveId, functionCode, quantity);
+
+            if (frame.Register.Length != quantity)
+                throw new InvalidDataException($"应答寄存器数量不符：期望 {quantity}，实际 {frame.Register.Length}");
+
+            return frame.Register;
+        }
+
+        // ================= 写 =================
+
+        public void WriteSingleRegister(byte slaveId, ushort address, ushort value)
+        {
+            byte[] request = _codec.BuildWriteSingleRequest(slaveId, 0x06, address, value);
+            ExecuteWrite(request, slaveId, 0x06);
+        }
+
+        public void WriteMultipleRegisters(byte slaveId, ushort startAddress, ushort[] values)
+        {
+            if (values is null || values.Length is < 1 or > 123)
+                throw new ArgumentOutOfRangeException(nameof(values), "0x10 单次最多写 123 个寄存器");
+
+            byte[] request = _codec.BuildWriteMultipleRequest(slaveId, startAddress, values);
+            ExecuteWrite(request, slaveId, 0x10);
+        }
+
+        public void WriteSingleCoil(byte slaveId, ushort address, bool on)
+        {
+            ushort value = on ? (ushort)0xFF00 : (ushort)0x0000;
+            byte[] request = _codec.BuildWriteSingleRequest(slaveId, 0x05, address, value);
+            ExecuteWrite(request, slaveId, 0x05);
+        }
+
+        public void WriteMultipleCoils(byte slaveId, ushort startAddress, bool[] values)
+        {
+            if (values is null || values.Length is < 1 or > 1968)
+                throw new ArgumentOutOfRangeException(nameof(values), "0x0F 单次最多写 1968 个线圈");
+
+            byte[] request = _codec.BuildWriteMultipleCoilsRequest(slaveId, startAddress, values);
+            ExecuteWrite(request, slaveId, 0x0F);
+        }
+
+        // ================= 一问一答 =================
+
+        private ModbusFrame ExecuteRead(byte[] request, byte slaveId, byte functionCode, ushort quantity)
+        {
+            lock (_sync)
+            {
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        Stopwatch sw = Stopwatch.StartNew();
+                        _transport.Write(request);
+                        byte[] response = ReadResponse(functionCode, quantity);
+                        sw.Stop();
+
+                        RecordFrame(request, response, sw.Elapsed.TotalMilliseconds);
+
+                        ModbusFrame frame = _codec.Parse(response, slaveId, functionCode);
+                        if (frame.IsException)
+                            throw new ModbusSlaveException(slaveId, functionCode, frame.ExceptionCode);
+
+                        SuccessCount++;
+                        return frame;
+                    }
+                    catch (Exception ex)
+                    {
+                        FailCount++;
+                        LastError = ex.Message;
+
+                        if (ex is ModbusSlaveException || attempt >= _retries || !IsRetryable(ex))
+                            throw;
+
+                        LogManage.Log($"通讯失败（第 {attempt + 1} 次）：{ex.Message}，{RetryIntervalMs}ms 后重试", LogManage.LogLevel.warning);
+                        Thread.Sleep(RetryIntervalMs);
+                    }
+                }
+            }
+        }
+
+        private void ExecuteWrite(byte[] request, byte slaveId, byte functionCode)
+        {
+            lock (_sync)
+            {
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        Stopwatch sw = Stopwatch.StartNew();
+                        _transport.Write(request);
+                        byte[] response = ReadResponse(functionCode, 1);   // 写类应答恒 8 字节
+                        sw.Stop();
+
+                        RecordFrame(request, response, sw.Elapsed.TotalMilliseconds);
+
+                        ValidateWriteResponse(response, slaveId, functionCode);
+                        SuccessCount++;
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        FailCount++;
+                        LastError = ex.Message;
+
+                        if (ex is ModbusSlaveException || attempt >= _retries || !IsRetryable(ex))
+                            throw;
+
+                        LogManage.Log($"写入失败（第 {attempt + 1} 次）：{ex.Message}，{RetryIntervalMs}ms 后重试", LogManage.LogLevel.warning);
+                        Thread.Sleep(RetryIntervalMs);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 收一帧：先拿 2 个字节（从站 + 功能码），才知道这一帧该等多长。
+        /// 异常应答只有 5 字节，如果按正常帧的长度去等，会一直等到超时——
+        /// 这就是“先看功能码最高位，再定长度”的原因。
+        /// </summary>
+        private byte[] ReadResponse(byte functionCode, ushort quantity)
+        {
+            byte[] buffer = new byte[MaxAduLength];
+
+            Fill(buffer, 0, 2);
+
+            bool isException = (buffer[1] & 0x80) != 0;
+            int expected = isException ? 5 : ExpectedResponseLength(functionCode, quantity);
+            Fill(buffer, 2, expected - 2);
+
+            return buffer.AsSpan(0, expected).ToArray();
+        }
+
+        private void Fill(byte[] buffer, int offset, int count)
+        {
+            int received = 0;
+            while (received < count)
+            {
+                int n = _transport.Read(buffer.AsSpan(offset + received, count - received));
+                if (n <= 0)
+                    throw new TimeoutException($"应答不完整：期望 {count} 字节，只收到 {received} 字节");
+
+                received += n;
+            }
+        }
+
+        /// <summary>应答总长度：这是组帧公式的镜像</summary>
+        private static int ExpectedResponseLength(byte functionCode, ushort quantity) => functionCode switch
+        {
+            0x01 or 0x02 => 5 + (quantity + 7) / 8,   // 位打包：ceil(N/8) 个数据字节
+            0x03 or 0x04 => 5 + quantity * 2,         // 每寄存器 2 字节
+            _ => 8                                    // 05/06/0F/10：写类一律 8 字节，不回数据
+        };
+
+        /// <summary>
+        /// 写类应答校验：05/06 是原帧回显，0F/10 回「地址 + 数量」，但长度一律 8。
+        /// TODO 这是临时实现：等 codec.Parse 改成按功能码分支（读类 5+数据、写类固定 8），
+        ///      这里就可以删掉，统一走 Parse。现在留着是因为 Parse 的长度校验目前只对读类成立。
+        /// </summary>
+        private static void ValidateWriteResponse(byte[] response, byte slaveId, byte functionCode)
+        {
+            if ((response[1] & 0x80) != 0)
+                throw new ModbusSlaveException(slaveId, functionCode, response[2]);
+
+            if (response.Length != 8)
+                throw new InvalidDataException($"写类应答应为 8 字节，实际 {response.Length}");
+
+            ushort received = (ushort)(response[6] | (response[7] << 8));
+            ushort calculated = GetCrc.Compute(response.AsSpan(0, 6));
+            if (received != calculated)
+                throw new InvalidDataException($"CRC 校验失败：算得 {calculated:X4}，收到 {received:X4}");
+
+            if (response[0] != slaveId)
+                throw new InvalidDataException($"从站地址不符：收到 {response[0]}，期望 {slaveId}");
+
+            if ((response[1] & 0x7F) != functionCode)
+                throw new InvalidDataException($"功能码不符：收到 0x{response[1]:X2}，期望 0x{functionCode:X2}");
+        }
+
+        private void RecordFrame(byte[] request, byte[] response, double elapsedMs)
+        {
+            LastRequestHex = Convert.ToHexString(request);
+            LastResponseHex = Convert.ToHexString(response);
+            LastElapsedMs = elapsedMs;
+        }
+
+        private static bool IsRetryable(Exception ex) =>
+            ex is TimeoutException or IOException or InvalidDataException or InvalidOperationException;
+    }
+}

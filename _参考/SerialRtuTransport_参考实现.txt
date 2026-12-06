@@ -1,0 +1,76 @@
+using MbStudio.core.Interface;
+using System.IO.Ports;
+
+namespace MbStudio.core.Service
+{
+    /// <summary>
+    /// 真实串口传输层：只负责“把字节发出去 / 把字节收回来”，不认识 Modbus。
+    /// 帧怎么拼、怎么校验，全是 codec 和 master 的事。
+    /// </summary>
+    public sealed class SerialRtuTransport : IModbusTransport
+    {
+        private readonly SerialPort _port;
+        private readonly byte[] _readBuffer = new byte[512];
+
+        public SerialRtuTransport(
+            string portName,
+            int baudRate = 9600,
+            Parity parity = Parity.None,
+            int dataBits = 8,
+            StopBits stopBits = StopBits.One,
+            int readTimeoutMs = 500)
+        {
+            _port = new SerialPort(portName, baudRate, parity, dataBits, stopBits)
+            {
+                ReadTimeout = readTimeoutMs,
+                WriteTimeout = readTimeoutMs,
+                Handshake = Handshake.None,
+                DtrEnable = false,
+                RtsEnable = false
+            };
+        }
+
+        public string PortName => _port.PortName;
+
+        public bool IsOpen => _port.IsOpen;
+
+        public void Open()
+        {
+            if (!_port.IsOpen) _port.Open();
+        }
+
+        public void Close()
+        {
+            if (_port.IsOpen) _port.Close();
+        }
+
+        public void Write(ReadOnlySpan<byte> bytes)
+        {
+            if (!IsOpen) throw new InvalidOperationException($"串口 {_port.PortName} 未打开");
+
+            // 发请求前先清掉接收缓冲区的残留：上一轮的迟到应答、半帧都在这里，
+            // 不清就会和这次的应答拼在一起，表现为“CRC 永远错”或“值跳成上一轮的”。
+            _port.DiscardInBuffer();
+
+            byte[] buffer = bytes.ToArray();
+            _port.Write(buffer, 0, buffer.Length);
+        }
+
+        public int Read(Span<byte> datas)
+        {
+            if (!IsOpen) throw new InvalidOperationException($"串口 {_port.PortName} 未打开");
+
+            // SerialPort.Read 至少要拿到 1 字节才返回，拿不到就抛 TimeoutException，
+            // 正好就是我们需要的一问一答超时语义。
+            int n = _port.Read(_readBuffer, 0, Math.Min(datas.Length, _readBuffer.Length));
+            _readBuffer.AsSpan(0, n).CopyTo(datas);
+            return n;
+        }
+
+        public void Dispose()
+        {
+            if (_port.IsOpen) _port.Close();
+            _port.Dispose();
+        }
+    }
+}

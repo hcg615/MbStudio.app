@@ -147,6 +147,29 @@ namespace MbStudio.core.Service
                 LogManage.Log("帧长度不正确", LogManage.LogLevel.error);
                 throw new InvalidOperationException("帧长度不正确");
             }
+
+            // ========== 功能码分流 ==========
+            // 同一个 frame[2]，含义随功能码变：
+            //   03/04 → 字节数 2N（每寄存器 2 字节）
+            //   01/02 → 字节数 ceil(N/8)（位打包，一字节 8 个线圈）
+            // 所以不能只写一套拆法，必须先看功能码。
+            byte func = (byte)(frame[1] & 0x7F);
+
+            if (func == 0x01 || func == 0x02)
+            {
+                int byteCount = frame[2];                  // 字节数，不是线圈个数
+                bool[] coils = new bool[byteCount * 8];   // 拆出来的位数一定是 8 的整数倍
+
+                for (int i = 0; i < coils.Length; i++)
+                {
+                    // 第 i 个线圈 = 第 i/8 个数据字节的第 i%8 位（LSB 优先，和组帧时的写法对称）
+                    coils[i] = (frame[3 + i / 8] & (1 << (i % 8))) != 0;
+                }
+
+                return new ModbusFrame(false, 0, Array.Empty<ushort>(), coils);
+            }
+
+            // 以下是 03/04：每寄存器 2 字节、大端
             int count = frame[2] / 2;                 // 字节数 / 2 = 寄存器个数
             ushort[] regs = new ushort[count];
             for (int i = 0; i < count; i++)
