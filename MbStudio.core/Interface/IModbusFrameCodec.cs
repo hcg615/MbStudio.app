@@ -1,4 +1,5 @@
-﻿using System;
+﻿using MbStudio.core.Service;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -16,5 +17,7 @@ namespace MbStudio.core.Interface
         byte[] BuildWriteMultipleRequest(byte slave, ushort startAddress, ushort[] value);
         //写入多个线圈状态
         byte[] BuildWriteMultipleCoilsRequest(byte slave, ushort startAddress, bool[] values);
+        //验证
+        ModbusFrame Parse(byte[] frame,byte slaveId,byte functionCode);
     }
 }

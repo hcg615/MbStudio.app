@@ -28,7 +28,11 @@ namespace MbStudio.core.Service
         public byte[] BuildWriteMultipleCoilsRequest(byte slaveId, ushort startAddress, bool[] values)
         {
             if (values.Length is < 1 or > 1968)
+            {
+                LogManage.Log("0x0F 单次最多写 1968 个线圈", LogManage.LogLevel.error);
                 throw new ArgumentOutOfRangeException(nameof(values), "0x0F 单次最多写 1968 个线圈");
+            }
+                
 
             int byteCount = (values.Length + 7) / 8;    // 向上取整：9 个线圈 → 2 字节
             var frame = new byte[9 + byteCount];
@@ -55,7 +59,12 @@ namespace MbStudio.core.Service
         public byte[] BuildWriteMultipleRequest(byte slave, ushort startAddress, ushort[] value)
         {
             byte[] frame = new byte[9 + value.Length * 2];
-            if (value.Length < 1 || value.Length > 123) throw new ArgumentOutOfRangeException(nameof(value), "0x10 单次最多写 123 个寄存器");
+            if (value.Length < 1 || value.Length > 123)
+            {
+                LogManage.Log("0x10 单次最多写 123 个寄存器", LogManage.LogLevel.error);
+                throw new ArgumentOutOfRangeException(nameof(value), "0x10 单次最多写 123 个寄存器");
+            }
+                
             frame[0] = slave;
             frame[1] = 0x10;
             frame[2] = (byte)(startAddress >> 8);
@@ -90,6 +99,69 @@ namespace MbStudio.core.Service
             frame[7] = (byte)(crc >> 8);
             return frame;
         }
+
+        public ModbusFrame Parse(byte[] frame, byte slaveId, byte functionCode)
+        {
+            //先判断帧长度是否小于5,小于5则返回异常码01
+            if (frame.Length < 5)
+            {
+                LogManage.Log("帧长度小于5", LogManage.LogLevel.error);
+                throw new InvalidOperationException("帧长度小于5");
+            }
+            //判断CRC是否正确
+            int len = frame.Length - 2;
+            byte[] crcBytes = new byte[len];
+            Array.Copy(frame, 0, crcBytes, 0, len);
+            ushort crc = GetCrc.Compute(crcBytes);
+            //获取帧中的CRC
+            ushort frameCrc = (ushort)(frame[len] | (frame[len + 1] << 8));
+            if (crc != frameCrc)
+            {
+                LogManage.Log("CRC不正确", LogManage.LogLevel.error);
+                throw new InvalidOperationException("CRC不正确");
+            }
+            if (frame[0] != slaveId)
+            {
+                LogManage.Log("从站地址不正确", LogManage.LogLevel.error);
+                throw new InvalidOperationException("从站地址不正确");
+            }
+            //先不判断异常响应，判断功能码是否正确
+            if ((frame[1] & 0x7f) != functionCode)
+            {
+                LogManage.Log("功能码不正确", LogManage.LogLevel.error);
+                throw new InvalidOperationException("功能码不正确");
+            }
+            //异常响应
+            if ((frame[1] & 0x80) != 0)
+            {
+                if(frame.Length !=5)
+                {
+                    LogManage.Log("异常响应帧长度不为5", LogManage.LogLevel.error);
+                    throw new InvalidOperationException("异常响应帧长度小于5");
+                }
+                LogManage.Log("接收到异常响应", LogManage.LogLevel.error);
+                return new ModbusFrame(true, frame[2], Array.Empty<ushort>());
+            }
+            if(frame.Length != 5 + frame[2])
+            {
+                LogManage.Log("帧长度不正确", LogManage.LogLevel.error);
+                throw new InvalidOperationException("帧长度不正确");
+            }
+            int count = frame[2] / 2;                 // 字节数 / 2 = 寄存器个数
+            ushort[] regs = new ushort[count];
+            for (int i = 0; i < count; i++)
+            {
+                int p = 3 + i * 2;                    // 数据从 frame[3] 开始，每个 2 字节
+                regs[i] = (ushort)((frame[p] << 8) | frame[p + 1]);   // 大端：高字节在前
+            }
+            return new ModbusFrame(false, 0, regs);
+        }
+
+
+
+
+
+
         //传给GetCrc
         private ushort Crc(byte[] bytes)
         {
