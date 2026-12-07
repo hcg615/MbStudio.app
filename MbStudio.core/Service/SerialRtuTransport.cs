@@ -23,13 +23,14 @@ namespace MbStudio.core.Service
     {
         private readonly SerialPort _port;
         private readonly byte[] _readBuffer = new byte[512];   // 中转缓冲，Read 一次最多搬这么多
+        
 
         public SerialRtuTransport(
             string portName,
             int baudRate = 9600,
             Parity parity = Parity.None,
             int dataBits = 8,
-            StopBits stopBits = StopBits.One,
+            StopBits stopBits = StopBits.Two,
             int readTimeoutMs = 500)
         {
             // 构造函数已经给你了，但每一项都得知道为什么这么配：
@@ -62,13 +63,14 @@ namespace MbStudio.core.Service
         {
             // TODO 你写：没打开才打开。注意：端口被占用时 Open() 会抛 UnauthorizedAccessException，
             //            让异常直接冒到 UI，由界面提示“串口被占用”，不要在这里吞掉。
-            throw new NotImplementedException();
+            if (_port.IsOpen) return;
+            _port.Open();
         }
 
         public void Close()
         {
             // TODO 你写：打开着才关闭
-            throw new NotImplementedException();
+            if (_port.IsOpen) _port.Close();
         }
 
         public void Write(ReadOnlySpan<byte> bytes)
@@ -82,6 +84,7 @@ namespace MbStudio.core.Service
             //   ③ SerialPort.Write 只收 byte[]，所以要 bytes.ToArray() 转一次
             //
             //   面试可讲：串口的“粘包”本质是迟到帧残留，不是 TCP 那种合并写入。
+
             throw new NotImplementedException();
         }
 
@@ -99,7 +102,11 @@ namespace MbStudio.core.Service
         {
             // TODO 你写：打开就先 Close，再 _port.Dispose()。
             // 坑：不 Dispose 的话，进程退出前这个 COM 口一直被占，下次打开报“拒绝访问”。
-            throw new NotImplementedException();
+            if(_port.IsOpen)
+            {
+                _port.Close(); 
+            }
+            _port.Dispose();
         }
     }
 }

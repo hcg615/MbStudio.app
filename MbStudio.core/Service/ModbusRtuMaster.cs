@@ -48,28 +48,29 @@ namespace MbStudio.core.Service
         // ================= 读 =================
         // 这 4 个方法都只有一两行：定功能码 → 交给一个共用的 ReadRegisters。
         // 不要在这里写收发逻辑，四个方法各写一遍收发，等于把“重试/超时”抄四份。
-
+        
         public ushort[] ReadHoldingRegisters(byte slaveId, ushort startAddress, ushort quantity)
         {
             // TODO 你写：调 ReadRegisters(slaveId, 0x03, startAddress, quantity)
-            throw new NotImplementedException();
+            return ReadRegisters(slaveId, 0x03, startAddress, quantity);
         }
 
         public ushort[] ReadInputRegisters(byte slaveId, ushort startAddress, ushort quantity)
         {
             // TODO 你写：同上，功能码换 0x04
-            throw new NotImplementedException();
+            return ReadRegisters(slaveId,0x04, startAddress, quantity);
         }
 
         public bool[] ReadCoils(byte slaveId, ushort startAddress, ushort quantity)
         {
             // TODO 先放着：等 codec.Parse 支持 01/02 的位打包，再从这里取 frame.Coils
-            throw new NotSupportedException("Parse 还没支持 01/02 的位打包");
+            return ReadCoilsOrDiscreteInputs(slaveId, 0x01, startAddress, quantity);
         }
 
         public bool[] ReadDiscreteInputs(byte slaveId, ushort startAddress, ushort quantity)
         {
-            throw new NotSupportedException("Parse 还没支持 01/02 的位打包");
+            // TODO 先放着：等 codec.Parse 支持 01/02 的位打包，再从这里取 frame.DiscreteInputs
+            return ReadCoilsOrDiscreteInputs(slaveId, 0x02, startAddress, quantity);
         }
 
         /// <summary>
@@ -83,7 +84,25 @@ namespace MbStudio.core.Service
         /// </summary>
         private ushort[] ReadRegisters(byte slaveId, byte functionCode, ushort startAddress, ushort quantity)
         {
-            throw new NotImplementedException();
+            //判断长度是否在 1~125 之间
+            if (quantity <1 || quantity > 125)
+                throw new ArgumentOutOfRangeException(nameof(quantity), "03/04 一次最多 125 个寄存器");
+            byte[] request = _codec.BuildReadHoldingRegisters(slaveId,functionCode,startAddress, quantity);
+            ModbusFrame frame = ExecuteRead(request, slaveId, functionCode, quantity);//已经存了完整的帧
+            if(frame.Register.Length != quantity)
+                throw new InvalidDataException($"寄存器数量不符：要 {quantity}，回 {frame.Register.Length}");
+            return frame.Register;
+        }
+        //校验 quantity (01/02)
+        private bool[] ReadCoilsOrDiscreteInputs(byte slaveId, byte functionCode, ushort startAddress, ushort quantity)
+        {
+            if(quantity <1 || quantity > 2000)
+                throw new ArgumentOutOfRangeException(nameof(quantity), "01/02 一次最多 2000 个");
+            byte[] request = _codec.BuildReadHoldingRegisters(slaveId,functionCode,startAddress, quantity);
+            ModbusFrame frame = ExecuteRead(request,slaveId, functionCode, quantity);
+            if(frame.Coils.Length != quantity)
+                throw new InvalidDataException($"位数量不够：要 {quantity}，回 {frame.Coils.Length}");
+            return frame.Coils;
         }
 
         // ================= 写 =================
@@ -91,26 +110,30 @@ namespace MbStudio.core.Service
         public void WriteSingleRegister(byte slaveId, ushort address, ushort value)
         {
             // TODO 你写：组 06 帧 → ExecuteWrite
-            throw new NotImplementedException();
+            byte[] write = _codec.BuildWriteSingleRequest(slaveId,0x06,address,value);
+            ExecuteWrite(write, slaveId, 0x06);
         }
 
         public void WriteMultipleRegisters(byte slaveId, ushort startAddress, ushort[] values)
         {
             // TODO 你写：校验 1~123（10 帧上限）→ 组 10 帧 → ExecuteWrite
-            throw new NotImplementedException();
+            byte[] write = _codec.BuildWriteMultipleRequest(slaveId, startAddress, values);
+            ExecuteWrite(write, slaveId, 0x10);
         }
 
         public void WriteSingleCoil(byte slaveId, ushort address, bool on)
         {
             // TODO 你写：on ? 0xFF00 : 0x0000，用 0x05 组帧（codec 的 BuildWriteSingleRequest 收 funcCode）
             // 坑：线圈的“开”不是 1，是 0xFF00。写 1 从站会回异常码 03。
-            throw new NotImplementedException();
+            byte[] write = _codec.BuildWriteSingleRequest(slaveId,0x05,address,on ? (ushort)0xFF00 : (ushort)0x0000);
+            ExecuteWrite(write, slaveId, 0x05);
         }
 
         public void WriteMultipleCoils(byte slaveId, ushort startAddress, bool[] values)
         {
             // TODO 你写：校验 1~1968 → 组 0x0F 帧 → ExecuteWrite
-            throw new NotImplementedException();
+            byte[] write = _codec.BuildWriteMultipleCoilsRequest(slaveId, startAddress, values);
+            ExecuteWrite(write, slaveId, 0x0F);
         }
 
         // ================= 一问一答（这是整个文件的骨头）=================
@@ -134,7 +157,40 @@ namespace MbStudio.core.Service
 
         private ModbusFrame ExecuteRead(byte[] request, byte slaveId, byte functionCode, ushort quantity)
         {
-            throw new NotImplementedException();
+            lock (_sync)
+            {
+                for(int atemp = 0; atemp <= _retries; atemp++)
+                {
+                    try
+                    {
+                        // 开始计时,
+                        var sw = Stopwatch.StartNew();
+                        //执行写操作
+                        _transport.Write(request);
+                        byte[] response = ReadResponse(functionCode, quantity);
+                        sw.Stop();
+                        RecordFrame(request,response, sw.Elapsed.TotalMilliseconds);//保存报文和耗时
+                        ModbusFrame frame = _codec.Parse(response, slaveId, functionCode);    //校验并且保存
+                        if (frame.IsException)
+                        {
+                            throw new ModbusSlaveException(slaveId, functionCode, frame.ExceptionCode);
+                        }
+                        SuccessCount++;
+                        return frame;
+                    }
+                    catch (Exception ex)
+                    {
+                        FailCount++;
+                        LastError = ex.Message;
+                        if(!IsRetryable(ex) || atemp == _retries)
+                        {
+                            throw;
+                        }
+                        Thread.Sleep(RetryIntervalMs);
+                    }
+                }
+                throw new InvalidOperationException("重试循环未执行（_retries 被改坏？）");
+            }
         }
 
         private void ExecuteWrite(byte[] request, byte slaveId, byte functionCode)
@@ -142,7 +198,36 @@ namespace MbStudio.core.Service
             // 和 ExecuteRead 几乎一样，只是不返回数据、校验方式不同。
             // 提示：写类应答“长度恒 8”，且不含字节数字段，所以不能直接丢给 Parse
             //       （你 Parse 里那句 frame.Length != 5 + frame[2] 只对读类成立）。
-            throw new NotImplementedException();
+            lock (_sync)
+            {
+                for(int atemp = 0; atemp <= _retries; atemp++)
+                {
+                    try
+                    {
+                        // 开始计时
+                        var sw = Stopwatch.StartNew();
+                        //执行写操作
+                        _transport.Write(request);
+                        //读操作在ReadResponse里
+                        byte[] response = ReadResponse(functionCode, 0);
+                        sw.Stop();
+                        //保存
+                        RecordFrame(request,response,sw.Elapsed.TotalMilliseconds);
+                        //写操作不用校验
+                        ValidateWriteResponse(response, slaveId, functionCode);
+                        SuccessCount++;
+                        return;
+
+                    }
+                    catch (Exception ex)
+                    {
+                        FailCount++;
+                        LastError = ex.Message;
+                        if (!IsRetryable(ex) || atemp == _retries) throw;
+                        Thread.Sleep(RetryIntervalMs);
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -164,13 +249,31 @@ namespace MbStudio.core.Service
         /// </summary>
         private byte[] ReadResponse(byte functionCode, ushort quantity)
         {
-            throw new NotImplementedException();
+            byte[] head = new byte[2];
+            Fill(head, 0, 2);
+            int total = (head[1] & 0x80) != 0 ? 5 : ExpectedResponseLength(functionCode, quantity);
+            byte[] frame = new byte[total];
+            frame[0] = head[0];
+            frame[1] = head[1];
+            Fill(frame, 2, total - 2);
+            return frame;
         }
 
-        /// <summary>填满 count 个字节，读不满就抛 TimeoutException</summary>
+        /// <summary>填满 count 个字节，读不满就抛 TimeoutException</summary>,半包/粘包处理
         private void Fill(byte[] buffer, int offset, int count)
         {
-            throw new NotImplementedException();
+            int fills = 0;  //定义一个变量，记录已经填充的字节数
+            while (fills < count)
+            {
+                // 读取
+                int n = _transport.Read(buffer.AsSpan(offset + fills, count - fills));
+                if (n <= 0)
+                {
+                    throw new TimeoutException($"收帧超时：只收了 {fills}，还差 {count - fills}");
+                }
+                //加上已经读取到的的n个字节，下次从累加开始
+                fills += n;
+            }
         }
 
         /// <summary>
@@ -180,10 +283,13 @@ namespace MbStudio.core.Service
         ///   05/06/0F/10 → 8       （写类不回数据）
         /// 注意 5 = 从站1 + 功能码1 + 字节数1 + CRC2。
         /// </summary>
-        private static int ExpectedResponseLength(byte functionCode, ushort quantity)
+        private static int ExpectedResponseLength(byte functionCode, ushort quantity) => functionCode switch
         {
-            throw new NotImplementedException();
-        }
+            0x01 or 0x02 => 5 + (quantity + 7) / 8,  // 位打包：ceil(N/8) 个数据字节
+            0x03 or 0x04 => 5 + quantity * 2,         // 每寄存器 2 字节
+            0x05 or 0x06 or 0x0F or 0x10 => 8,        // 写类：回显请求，无数据区
+            _ => throw new ArgumentOutOfRangeException(nameof(functionCode), $"不认识的功能码 0x{functionCode:X2}")
+        };
 
         /// <summary>
         /// 写类应答校验：长度必须 8、CRC 对、从站对、功能码对；功能码最高位为 1 就是异常帧。
@@ -195,13 +301,29 @@ namespace MbStudio.core.Service
         /// </summary>
         private static void ValidateWriteResponse(byte[] response, byte slaveId, byte functionCode)
         {
-            throw new NotImplementedException();
+            if(response.Length < 5)
+                throw new InvalidDataException($"写类应答长度不够：{response.Length}");
+            //校验CRC
+            ushort expect = GetCrc.Compute(response.AsSpan(0, response.Length - 2));
+            ushort actual = (ushort)(response[response.Length - 2] | response[response.Length - 1] << 8);
+            if(expect != actual)
+                throw new InvalidDataException($"写类应答 CRC 错：算 0x{expect:X4}，帧里 0x{actual:X4}");
+            if(response[0] != slaveId)
+                throw new InvalidDataException($"写类应答从站不对：要 {slaveId}，回 {response[0]}");
+            if((response[1] & 0x7f) != functionCode)
+                throw new InvalidDataException($"写类应答功能码不对：要 {functionCode}，回 {response[1]}");
+            if ((response[1] & 0x80) !=0)
+                throw new ModbusSlaveException(slaveId, functionCode, response[2]);
+            if(response.Length != 8)
+                throw new InvalidDataException($"写类应答长度不对：要 8，回 {response.Length}");
         }
 
         /// <summary>把这一轮的报文和耗时记下来，给状态栏/报文框用</summary>
         private void RecordFrame(byte[] request, byte[] response, double elapsedMs)
         {
-            throw new NotImplementedException();
+            LastRequestHex = string.Join(' ', request.Select(b => b.ToString("X2")));
+            LastResponseHex = string.Join(' ', response.Select(b => b.ToString("X2")));
+            LastElapsedMs = elapsedMs;
         }
 
         /// <summary>
@@ -211,9 +333,12 @@ namespace MbStudio.core.Service
         ///   不该重试：ModbusSlaveException（从站明确拒绝，重试答案一样）、
         ///            ArgumentException（参数写错，重试一万次也一样）
         /// </summary>
-        private static bool IsRetryable(Exception ex)
+        private static bool IsRetryable(Exception ex) => ex switch
         {
-            throw new NotImplementedException();
-        }
+            TimeoutException => true,   // 帧丢了、从站慢了 —— 再问一次真可能回来
+            IOException => true,   // 线路抖动、USB 转 485 瞬时错误
+            InvalidDataException => true, // CRC 错、半帧、地址不符 —— 数据被污染，重发就好
+            _ => false   // 其余一律不重试;
+        };
     }
 }
