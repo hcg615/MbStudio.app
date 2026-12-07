@@ -84,8 +84,10 @@ namespace MbStudio.core.Service
             //   ③ SerialPort.Write 只收 byte[]，所以要 bytes.ToArray() 转一次
             //
             //   面试可讲：串口的“粘包”本质是迟到帧残留，不是 TCP 那种合并写入。
-
-            throw new NotImplementedException();
+            if(_port.IsOpen == false)
+                throw new InvalidOperationException($"串口 {_port.PortName} 未打开");
+            _port.DiscardInBuffer();
+            _port.Write(bytes.ToArray(), 0, bytes.Length);
         }
 
         public int Read(Span<byte> datas)
@@ -95,7 +97,12 @@ namespace MbStudio.core.Service
             //   这个语义正好就是我们要的“一问一答超时”，不用自己计时。
             //   步骤：读进 _readBuffer → 拷到 datas → 返回实际字节数 n。
             //   注意 min(datas.Length, _readBuffer.Length)：调用方可能要的比缓冲还多。
-            throw new NotImplementedException();
+            if(_port.IsOpen == false)
+                throw new InvalidOperationException($"串口 {_port.PortName} 未打开");
+
+            int n = _port.Read(_readBuffer, 0, Math.Min(datas.Length, _readBuffer.Length));
+            _readBuffer.AsSpan(0, n).CopyTo(datas);
+            return n;
         }
 
         public void Dispose()
