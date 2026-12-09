@@ -24,5 +24,15 @@ namespace MbStudio.core.Interface
         void WriteMultipleRegisters(byte slaveId, ushort startAddress, ushort[] values);     // 10
         void WriteSingleCoil(byte slaveId, ushort address, bool on);                         // 05
         void WriteMultipleCoils(byte slaveId, ushort startAddress, bool[] values);           // 0F
+
+        // ---- 诊断：状态栏、报文框、成功率都读这几个 ----
+        // 放进接口的理由：调用方拿到的永远是 IModbusMaster，如果诊断属性留在实现类上，
+        // 上层就得为了读一次耗时强转成 ModbusRtuMaster —— 那接口就白抽了。
+        int SuccessCount { get; }
+        int FailCount { get; }
+        double LastElapsedMs { get; }
+        string LastRequestHex { get; }
+        string LastResponseHex { get; }
+        string LastError { get; }
     }
 }

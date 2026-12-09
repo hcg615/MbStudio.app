@@ -1,35 +1,28 @@
 ﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
 namespace MbStudio.core.Service
 {
+    /// <summary>
+    /// Modbus RTU 的 CRC16：初值 0xFFFF，多项式 0xA001（0x8005 的位反转），结果低字节在前。
+    /// </summary>
     public static class GetCrc
     {
         public static ushort Compute(ReadOnlySpan<byte> datas)
         {
-            //先全部置1
-            ushort crc = 0xffff;
-            //循环每个传入的字节
-            for (int i = 0; i < datas.Length; i++)
+            ushort crc = 0xFFFF;
+
+            foreach (byte b in datas)
             {
-                //第一个字节先异或再右移
-                crc ^= datas[i];
-                //一个字节8位,进入循环
-                for(int j = 0; j < 8; j++)
+                crc ^= b;                           // 先和当前字节异或
+                for (int bit = 0; bit < 8; bit++)   // 一个字节 8 位
                 {
-                    //位与判断最后一个数是否为1，为1则右移异或(1u:u表示无符合)
-                    if ((crc & 1u) == 1)
-                    {
-                        crc = (ushort)(crc >> 1 ^ 0xA001);
-                    }
-                    //为0就只右移
+                    // 最低位为 1：右移后与多项式异或；为 0：只右移
+                    if ((crc & 1u) == 1) crc = (ushort)(crc >> 1 ^ 0xA001);
                     else crc = (ushort)(crc >> 1);
                 }
             }
-            return crc;
+
+            return crc;   // 发送时低字节在前，即 (byte)(crc & 0xFF), (byte)(crc >> 8)
         }
     }
 }

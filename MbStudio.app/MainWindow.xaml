@@ -139,13 +139,8 @@
             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
 
                 <TextBlock Text="串口" Style="{StaticResource FieldLabel}" />
-                <ComboBox x:Name="cmbPort" Width="92" SelectedIndex="2" Margin="0,0,14,0">
-                    <ComboBoxItem Content="COM1" />
-                    <ComboBoxItem Content="COM2" />
-                    <ComboBoxItem Content="COM3" />
-                    <ComboBoxItem Content="COM4" />
-                    <ComboBoxItem Content="模拟设备(SIM)" />
-                </ComboBox>
+                <ComboBox x:Name="cmbPort" Width="92" Margin="0,0,14,0"
+                          DropDownOpened="CmbPort_DropDownOpened" />
 
                 <TextBlock Text="波特率" Style="{StaticResource FieldLabel}" />
                 <ComboBox x:Name="cmbBaudRate" Width="92" SelectedIndex="0" Margin="0,0,14,0">
@@ -206,7 +201,8 @@
                             BorderThickness="0,0,0,1" Padding="12,8">
                         <DockPanel>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Button x:Name="btnStartPolling" Content="开始采集" Style="{StaticResource PrimaryButton}"
+                                <Button x:Name="btnStartPolling" Content="开始采集
+                                        " Style="{StaticResource PrimaryButton}"
                                         Width="88" Margin="0,0,8,0" />
                                 <Button x:Name="btnStopPolling" Content="停止" Width="60" IsEnabled="False" />
                             </StackPanel>
@@ -261,14 +257,19 @@
 
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="从站地址" Style="{StaticResource FieldLabel}" Margin="0,0,6,8" />
                             <TextBox Grid.Row="0" Grid.Column="1" x:Name="txtSlaveId" Text="1" Margin="0,0,0,8" />
+                            
 
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="功能码" Style="{StaticResource FieldLabel}" Margin="0,0,6,8" />
-                            <ComboBox Grid.Row="1" Grid.Column="1" x:Name="cmbFuncCode" SelectedIndex="0" Margin="0,0,0,8">
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="功能码" Style="{StaticResource FieldLabel}" Margin="0,0,6,8" />
+                            <ComboBox Grid.Row="1" Grid.Column="1" x:Name="cmbFuncCode" SelectedIndex="0" Margin="0,0,0,8"
+                                      SelectionChanged="CmbFuncCode_SelectionChanged">
+                                <ComboBoxItem Content="01 读线圈" Tag="1" />
+                                <ComboBoxItem Content="02 读离散输入" Tag="2" />
                                 <ComboBoxItem Content="03 读保持寄存器" Tag="3" />
                                 <ComboBoxItem Content="04 读输入寄存器" Tag="4" />
+                                <ComboBoxItem Content="05 写单个线圈" Tag="5" />
                                 <ComboBoxItem Content="06 写单个寄存器" Tag="6" />
-                                <ComboBoxItem Content="10 写多个寄存器" Tag="16" />
                                 <ComboBoxItem Content="0F 写多个线圈" Tag="15" />
+                                <ComboBoxItem Content="10 写多个寄存器" Tag="16" />
                             </ComboBox>
 
                             <TextBlock Grid.Row="2" Grid.Column="0" Text="起始地址" Style="{StaticResource FieldLabel}" Margin="0,0,6,8" />

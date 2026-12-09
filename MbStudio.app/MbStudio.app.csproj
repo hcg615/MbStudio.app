@@ -2,7 +2,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MbStudio.core\MbStudio.core.csproj" />
-    <ProjectReference Include="..\MbStudio.data\MbStudio.data.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

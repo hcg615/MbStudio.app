@@ -19,7 +19,7 @@ namespace MbStudio.core.Service
         public byte FunctionCode { get; }
         public byte ExceptionCode { get; }
 
-        /// <summary>异常码的中文含义（Modbus 规范定义，面试常问）</summary>
+        /// <summary>异常码的中文含义（Modbus 规范定义）</summary>
         public static string Explain(byte code) => code switch
         {
             0x01 => "非法功能：从站不支持这个功能码",
