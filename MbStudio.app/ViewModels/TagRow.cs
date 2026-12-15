@@ -2,14 +2,20 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using MbStudio.core.Config;
 
-namespace MbStudio.app
+namespace MbStudio.app.ViewModels
 {
     /// <summary>
-    /// 数据监控表格的一行。DataGrid 绑定的是“属性名”，
-    /// 所以要在值变化时发 PropertyChanged，否则界面不会刷新。
+    /// 数据监控表格的一行（行级 ViewModel）。
+    /// DataGrid 绑定的是"属性名"，所以要在值变化时发 PropertyChanged，否则界面不会刷新。
+    ///
+    /// 为什么它是 VM 而不是 Model：Address / Name / Unit 来自配置，属于数据；
+    /// 而 Value 是"四舍五入到几位小数、单位要不要拼上"这类**为了显示**的加工结果。
+    /// 把这些留在这里，界面就只需要一句 {Binding Value}。
     /// </summary>
     public sealed class TagRow : INotifyPropertyChanged
     {
+
+        //不可变的熟悉，从配置中来
         public ushort Address { get; init; }
         public string Name { get; init; } = string.Empty;
         public string Unit { get; init; } = string.Empty;
@@ -29,6 +35,7 @@ namespace MbStudio.app
         /// </summary>
         public bool Signed { get; init; }
 
+        // 需要通知 UI 变的动态属性（采集来）
         private string _value = "—";
         private string _quality = "—";
         private string _updatedAt = "—";
@@ -68,6 +75,13 @@ namespace MbStudio.app
             Quality = quality;
             UpdatedAt = DateTime.Now.ToString("HH:mm:ss");
         }
+
+        /// <summary>
+        /// 这一轮没读它：地址落在采集窗口之外。
+        /// 值保留（不清成 "—"），因为它是上一轮真实读到的数；质量写明原因，
+        /// 让人一眼看出"这行不是坏了，是这次没采它"。
+        /// </summary>
+        public void MarkSkipped(string reason) => Quality = reason;
 
         public event PropertyChangedEventHandler? PropertyChanged;
 

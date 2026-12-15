@@ -1,0 +1,17 @@
+<UserControl x:Class="MbStudio.app.Views.StatusBarPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- 状态栏：左边统计、右边最近一条失败原因。两串文字都由 VM 算好 -->
+    <Border Background="{StaticResource Brush.Surface}"
+            BorderBrush="{StaticResource Brush.Border}" BorderThickness="1"
+            CornerRadius="{StaticResource Radius.Card}" Padding="12,6">
+        <DockPanel>
+            <TextBlock DockPanel.Dock="Right" Text="{Binding StatusRight}"
+                       Foreground="{StaticResource Brush.TextSecondary}"
+                       FontFamily="{StaticResource Font.Mono}" />
+            <TextBlock Text="{Binding StatusLeft}"
+                       Foreground="{StaticResource Brush.TextSecondary}"
+                       FontFamily="{StaticResource Font.Mono}" />
+        </DockPanel>
+    </Border>
+</UserControl>

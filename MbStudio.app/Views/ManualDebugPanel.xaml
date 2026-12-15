@@ -1,0 +1,84 @@
+<UserControl x:Class="MbStudio.app.Views.ManualDebugPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- 右：手动调试 -->
+    <Border Style="{StaticResource Card}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <TextBlock Text="手动调试" FontWeight="Medium" />
+                <TextBlock Text="下面的起始地址 / 数量只管这一次「读取 / 写入」；开始采集读多少由点表自己决定"
+                           FontSize="11" TextWrapping="Wrap" Margin="0,2,0,8"
+                           Foreground="{StaticResource Brush.TextSecondary}" />
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="64" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0" Text="从站地址"
+                               Style="{StaticResource FieldLabel}" Margin="0,0,6,8" />
+                    <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding SlaveIdText, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+
+                    <TextBlock Grid.Row="1" Grid.Column="0" Text="功能码"
+                               Style="{StaticResource FieldLabel}" Margin="0,0,6,8" />
+                    <!-- 强类型列表：每一项自己带着要发给从站的字节，不再靠 Tag 字符串 -->
+                    <ComboBox Grid.Row="1" Grid.Column="1" Margin="0,0,0,8"
+                              ItemsSource="{Binding FunctionCodes}"
+                              DisplayMemberPath="Display"
+                              SelectedItem="{Binding SelectedFunctionCode}" />
+
+                    <TextBlock Grid.Row="2" Grid.Column="0" Text="起始地址"
+                               Style="{StaticResource FieldLabel}" Margin="0,0,6,8" />
+                    <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding StartAddressText, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+
+                    <TextBlock Grid.Row="3" Grid.Column="0" Text="数量"
+                               Style="{StaticResource FieldLabel}" Margin="0,0,6,8" />
+                    <!-- 05 / 06 只可能是 1：只读走绑定，灰底走 DataTrigger，提示走属性 -->
+                    <TextBox Grid.Row="3" Grid.Column="1" Margin="0,0,0,8"
+                             Text="{Binding QuantityText, UpdateSourceTrigger=PropertyChanged}"
+                             IsReadOnly="{Binding IsQuantityLocked}"
+                             ToolTip="{Binding QuantityLockTip}">
+                        <TextBox.Style>
+                            <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsQuantityLocked}" Value="True">
+                                        <Setter Property="Background" Value="{StaticResource Brush.InputDisabled}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBox.Style>
+                    </TextBox>
+
+                    <TextBlock Grid.Row="4" Grid.Column="0" Text="写入值"
+                               Style="{StaticResource FieldLabel}" Margin="0,0,6,10" />
+                    <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding WriteValueText, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10" />
+                </Grid>
+
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                    <Button Content="读取" Command="{Binding ReadCommand}"
+                            Style="{StaticResource PrimaryButton}" Width="84" Margin="0,0,8,0" />
+                    <Button Content="写入" Command="{Binding WriteCommand}" Width="84" />
+                </StackPanel>
+
+                <TextBlock Text="发送报文" Foreground="{StaticResource Brush.TextSecondary}" Margin="0,0,0,4" />
+                <TextBox Text="{Binding SendFrameHex}" Style="{StaticResource FrameBox}"
+                         Height="48" Margin="0,0,0,10" />
+
+                <TextBlock Text="接收报文" Foreground="{StaticResource Brush.TextSecondary}" Margin="0,0,0,4" />
+                <TextBox Text="{Binding RecvFrameHex}" Style="{StaticResource FrameBox}"
+                         Height="48" Margin="0,0,0,10" />
+
+                <TextBlock Text="解析结果" Foreground="{StaticResource Brush.TextSecondary}" Margin="0,0,0,4" />
+                <TextBox Text="{Binding ParseResult}" Style="{StaticResource FrameBox}" Height="56" />
+            </StackPanel>
+        </ScrollViewer>
+    </Border>
+</UserControl>

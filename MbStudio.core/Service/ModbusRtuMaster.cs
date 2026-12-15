@@ -217,7 +217,7 @@ namespace MbStudio.core.Service
                         sw.Stop();
                         //保存
                         RecordFrame(request,response,sw.Elapsed.TotalMilliseconds);
-                        //写操作不用校验
+                        
                         ValidateWriteResponse(response, slaveId, functionCode);
                         SuccessCount++;
                         return;

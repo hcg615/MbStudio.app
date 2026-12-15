@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <Folder Include="Dao\" />
+    <PackageReference Include="NModbus" Version="3.0.83" />
     <PackageReference Include="System.IO.Ports" Version="8.0.0" />
   </ItemGroup>
 
