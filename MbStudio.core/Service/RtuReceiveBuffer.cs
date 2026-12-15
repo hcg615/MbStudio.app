@@ -13,10 +13,17 @@ namespace MbStudio.core.Service
     ///   帧长多少、CRC 对不对，全在 ModbusRtuMaster 里判断。
     ///   这样换个串口设备，这个类一行都不用改。
     /// </summary>
+
+
     internal sealed class RtuReceiveBuffer
     {
         private readonly byte[] _buf = new byte[512];   // RTU 一帧最长 256，512 足够放下"一帧 + 残留"
         private int _count;                              // 当前存了多少字节
+        /// <summary>
+        /// 窥视缓冲最前面 length 个字节，不取走。
+        /// 注意：返回的 span 指向内部数组，只在本次调用内有效（Append 会往尾部写，不会重分配，但别存下来）。
+        /// </summary>
+        public ReadOnlySpan<byte> Peek(int length) => _buf.AsSpan(0, Math.Min(length, _count));
 
         /// <summary>缓冲里还有多少字节（ReadResponse 靠它判断够不够一帧）</summary>
         public int Count => _count;
@@ -50,7 +57,7 @@ namespace MbStudio.core.Service
             // 不够：一个字节都不动，告诉调用方"再给我点字节"。
             // 这里千万不能"有多少先给多少" —— 半帧交给 Parse 只会得到 CRC 错，
             // 而且真正的数据已经被你取走了，重试也补不回来。
-            if (_count < length)
+            if (_count < length)//length就是前面算的total
             {
                 frame = Array.Empty<byte>();
                 return false;

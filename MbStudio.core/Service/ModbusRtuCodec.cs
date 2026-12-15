@@ -11,6 +11,9 @@ namespace MbStudio.core.Service
 {
     public class ModbusRtuCodec : IModbusFrameCodec
     {
+        
+        public int HeadLength => 2;
+
         //读取
         public byte[] BuildReadHoldingRegisters(byte slaveId, byte functionCode, ushort startAddress, ushort quantity)
         {
@@ -127,6 +130,19 @@ namespace MbStudio.core.Service
             return frame;
         }
 
+        public int GetTotalLength(ReadOnlySpan<byte> head, ushort quantity)
+        {
+            if ((head[1] & 0x80) != 0) return 5;
+            byte functionCode = (byte)(head[1] & 0x7f);
+            return functionCode switch
+            {
+                0x01 or 0x02 => 5 + (quantity + 7) / 8,
+                0x03 or 0x04 => 5 + quantity * 2,
+                0x05 or 0x06 or 0x0F or 0x10 => 8,
+                _ => throw new ArgumentOutOfRangeException(nameof(functionCode), $"不认识的功能码 0x{functionCode:X2}")
+            };
+        }
+
         public ModbusFrame Parse(byte[] frame, byte slaveId, byte functionCode)
         {
             //先判断帧长度是否足够
@@ -182,5 +198,24 @@ namespace MbStudio.core.Service
             return new ModbusFrame(false, 0, regs);
         }
 
+        public void ValidateWriteResponse(byte[] response, byte slaveId, byte functionCode)
+        {
+            if(response.Length <5)
+                throw new InvalidDataException($"写应答长度不够：{response.Length}.");
+            //校验CRC
+            ushort expect = GetCrc.Compute(response.AsSpan(0, response.Length - 2));
+            ushort actual = (ushort)(response[response.Length - 2] | response[response.Length - 1] << 8);
+            if (expect != actual)
+                throw new InvalidDataException($"写类应答 CRC 错：算 0x{expect:X4}，帧里 0x{actual:X4}");
+            if (response[0] != slaveId)
+                throw new InvalidDataException($"写类应答从站不对：要 {slaveId}，回 {response[0]}");
+            if ((response[1] & 0x7f) != functionCode)
+                throw new InvalidDataException($"写类应答功能码不对：要 {functionCode}，回 {response[1]}");
+            if ((response[1] & 0x80)!=0)
+                throw new ModbusSlaveException(slaveId, functionCode,response[2]);
+            if(response.Length != 8)
+                throw new InvalidDataException($"写类应答长度不对：要 8，回 {response.Length}");
+
+        }
     }
 }

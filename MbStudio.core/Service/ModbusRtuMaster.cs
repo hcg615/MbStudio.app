@@ -196,9 +196,7 @@ namespace MbStudio.core.Service
 
         private void ExecuteWrite(byte[] request, byte slaveId, byte functionCode)
         {
-            // 和 ExecuteRead 几乎一样，只是不返回数据、校验方式不同。
-            // 提示：写类应答“长度恒 8”，且不含字节数字段，所以不能直接丢给 Parse
-            //       （你 Parse 里那句 frame.Length != 5 + frame[2] 只对读类成立）。
+
             lock (_sync)
             {
                 for(int atemp = 0; atemp <= _retries; atemp++)
@@ -218,7 +216,7 @@ namespace MbStudio.core.Service
                         //保存
                         RecordFrame(request,response,sw.Elapsed.TotalMilliseconds);
                         
-                        ValidateWriteResponse(response, slaveId, functionCode);
+                        _codec.ValidateWriteResponse(response, slaveId, functionCode);
                         SuccessCount++;
                         return;
 
@@ -255,8 +253,8 @@ namespace MbStudio.core.Service
         private byte[] ReadResponse(byte functionCode, ushort quantity)
         {
             // ① 先凑够 2 字节，才能算总长
-            EnsureBytes(2);
-            int total = (_rx[1] & 0x80) != 0 ? 5 : ExpectedResponseLength(functionCode, quantity);
+            EnsureBytes(_codec.HeadLength);
+            int total = _codec.GetTotalLength(_rx.Peek(_codec.HeadLength), quantity);
 
             // ② 再凑够整帧
             EnsureBytes(total);
@@ -287,46 +285,8 @@ namespace MbStudio.core.Service
             }
         }
 
-        /// <summary>
-        /// 应答总长度 —— 就是组帧公式的镜像：
-        ///   01/02 → 5 + (N+7)/8   （位打包，ceil(N/8) 个数据字节）
-        ///   03/04 → 5 + 2N
-        ///   05/06/0F/10 → 8       （写类不回数据）
-        /// 注意 5 = 从站1 + 功能码1 + 字节数1 + CRC2。
-        /// </summary>
-        private static int ExpectedResponseLength(byte functionCode, ushort quantity) => functionCode switch
-        {
-            0x01 or 0x02 => 5 + (quantity + 7) / 8,  // 位打包：ceil(N/8) 个数据字节
-            0x03 or 0x04 => 5 + quantity * 2,         // 每寄存器 2 字节
-            0x05 or 0x06 or 0x0F or 0x10 => 8,        // 写类：回显请求，无数据区
-            _ => throw new ArgumentOutOfRangeException(nameof(functionCode), $"不认识的功能码 0x{functionCode:X2}")
-        };
+        
 
-        /// <summary>
-        /// 写类应答校验：长度必须 8、CRC 对、从站对、功能码对；功能码最高位为 1 就是异常帧。
-        ///
-        /// 这段逻辑和 Parse 有重叠。理想形态是把 Parse 改成按功能码分支
-        /// （读类 5+数据、写类固定 8），然后这里直接删掉、统一调 Parse。
-        /// 暂时保留分开的实现：写类应答不带数据区，多走一遍位解包没有意义。
-        /// </summary>
-        private static void ValidateWriteResponse(byte[] response, byte slaveId, byte functionCode)
-        {
-            if(response.Length < 5)
-                throw new InvalidDataException($"写类应答长度不够：{response.Length}");
-            //校验CRC
-            ushort expect = GetCrc.Compute(response.AsSpan(0, response.Length - 2));
-            ushort actual = (ushort)(response[response.Length - 2] | response[response.Length - 1] << 8);
-            if(expect != actual)
-                throw new InvalidDataException($"写类应答 CRC 错：算 0x{expect:X4}，帧里 0x{actual:X4}");
-            if(response[0] != slaveId)
-                throw new InvalidDataException($"写类应答从站不对：要 {slaveId}，回 {response[0]}");
-            if((response[1] & 0x7f) != functionCode)
-                throw new InvalidDataException($"写类应答功能码不对：要 {functionCode}，回 {response[1]}");
-            if ((response[1] & 0x80) !=0)
-                throw new ModbusSlaveException(slaveId, functionCode, response[2]);
-            if(response.Length != 8)//写类应答恒 8 字节，帧不带数据区
-                throw new InvalidDataException($"写类应答长度不对：要 8，回 {response.Length}");
-        }
 
         /// <summary>把这一轮的报文和耗时记下来，给状态栏/报文框用</summary>
         private void RecordFrame(byte[] request, byte[] response, double elapsedMs)
