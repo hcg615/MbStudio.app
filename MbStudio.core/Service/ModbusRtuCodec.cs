@@ -52,7 +52,7 @@ namespace MbStudio.core.Service
             for (int i = 0; i < values.Length; i++)
             {
                 if (values[i])//不为0时进入
-                    frame[7 + i/8] = (byte)(1 << (i % 8)); //1<<(i%8) 表示第i个线圈在第几个字节
+                    frame[7 + i/8] |= (byte)(1 << (i % 8)); //1<<(i%8) 表示第i个线圈在第几个字节
                 //1 << 0 = 00000001 = 0x01
                 //1 << 1 = 00000010 = 0x02
                 //1 << 2 = 00000100 = 0x04

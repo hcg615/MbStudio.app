@@ -94,28 +94,61 @@ namespace MbStudio.core.Service
 
         public int Read(Span<byte> datas)
         {
-            if(_stream is null || _client?.Connected !=true)
+            if (_stream is null || _client?.Connected != true)
                 throw new InvalidOperationException($"TCP {_host}:{_port} 未连接");
-            int n = 0;
+
+            int n;
             try
             {
-                n = _stream.Read(_readBuffer,0,Math.Min(datas.Length,_readBuffer.Length));
+                n = _stream.Read(_readBuffer, 0, Math.Min(datas.Length, _readBuffer.Length));
             }
             catch (IOException ex) when (ex.InnerException is SocketException { SocketErrorCode: SocketError.TimedOut })
             {
+                // 读超时不等于连接断了，可以重试，不清理
                 throw new TimeoutException($"TCP 读超时（{_readTimeoutMs} ms）", ex);
             }
-            if(n==0)
+            catch (IOException)
+            {
+                Cleanup();   // 连接被 reset / 断开
+                throw;
+            }
+            catch (SocketException)
+            {
+                Cleanup();
+                throw;
+            }
+
+            if (n == 0)
+            {
+                Cleanup();   // 对端优雅关闭，EOF
                 throw new IOException("对端已关闭连接");
+            }
+
             _readBuffer.AsSpan(0, n).CopyTo(datas);
             return n;
         }
 
+
         public void Write(ReadOnlySpan<byte> bytes)
         {
-            if(_stream is null || _client?.Connected !=true)
+            if (_stream is null || _client?.Connected != true)
                 throw new InvalidOperationException($"TCP {_host}:{_port} 未连接");
-            _stream.Write(bytes);
+
+            try
+            {
+                _stream.Write(bytes);
+            }
+            catch (IOException)
+            {
+                Cleanup();
+                throw;
+            }
+            catch (SocketException)
+            {
+                Cleanup();
+                throw;
+            }
         }
+
     }
 }

@@ -6,6 +6,7 @@ using MbStudio.core.Service;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.IO.Ports;
+using System.Net;
 using System.Windows.Input;
 
 namespace MbStudio.app.ViewModels
@@ -46,6 +47,7 @@ namespace MbStudio.app.ViewModels
             {
                 if (SetProperty(ref _isConnected, value))
                     NotifyConnectionDependents();
+                OnPropertyChanged(nameof(CanSwitchMode));
             }
         }
 
@@ -69,9 +71,10 @@ namespace MbStudio.app.ViewModels
             OnPropertyChanged(nameof(ConnectionText));
             OnPropertyChanged(nameof(OpenCloseText));
         }
-
-        public string ConnectionText => IsConnected ? $"已连接到:{ConnectionPort}" : "未连接";
-        public string OpenCloseText => IsConnected ? "关闭串口" : "打开串口";
+        //$"已连接到:{ConnectionPort}" : "未连接"
+        public string ConnectionText => IsConnected ? (IsTcpMod? $"已连接到:{IpAdress}:{TcpPortText}": $"已连接到" +
+            $":{ConnectionPort}") : "未连接";
+        public string OpenCloseText => IsConnected ? (IsTcpMod? "关闭TCP":"关闭串口"):(IsTcpMod?"打开TCP":"打开串口");
 
         // ================= 串口参数 =================
 
@@ -243,7 +246,7 @@ namespace MbStudio.app.ViewModels
         }
 
         /// <summary>进 05 / 06 之前用户填的数量，切走时原样还回去</summary>
-        private string _quantityBackup = "2";
+        private string _quantityBackup = "1";
 
         /// <summary>数量格现在是不是被锁着（用来判断"要不要还原"）</summary>
         private bool _quantityLocked;
@@ -352,6 +355,7 @@ namespace MbStudio.app.ViewModels
                 {
                     CommandManager.InvalidateRequerySuggested();   // 开始/停止两个按钮的亮灭跟着变
                     OnPropertyChanged(nameof(PollRangeText));      // 采集换用"已锁定"的窗口，标题要跟着换
+                    OnPropertyChanged(nameof(CanSwitchMode));
                 }
             }
         }
@@ -428,6 +432,33 @@ namespace MbStudio.app.ViewModels
         /// <summary>日志行缓冲：只为裁剪用的队列，界面看的是拼好的 LogText</summary>
         private readonly Queue<string> _logLines = new();
 
+
+        //TCP
+        private bool _isTcpMod = false;
+        public bool IsTcpMod
+        {
+            get => _isTcpMod;
+            set
+            {
+                if (!CanSwitchMode) return;
+                SetProperty(ref _isTcpMod, value);
+                NotifyConnectionDependents();
+            }
+        }
+        private string _ipAdress = "127.0.0.1";
+        public string IpAdress
+        {
+            get => _ipAdress;
+            set => SetProperty(ref _ipAdress, value);
+        }
+
+        private string _tcpPortText = "8083";
+        public string TcpPortText
+        {
+            get => _tcpPortText;
+            set => SetProperty(ref _tcpPortText, value);
+        }
+        public bool CanSwitchMode => !IsConnected && !IsPolling;
         // ================= 命令 =================
 
         public ICommand OpenCloseCommand { get; }
@@ -439,7 +470,6 @@ namespace MbStudio.app.ViewModels
 
         // ================= 底层对象 =================
 
-        private readonly ModbusRtuCodec _codec = new();
         private IModbusTransport? _transport;
         private ModbusRtuMaster? _master;
         private PollingService? _poller;
@@ -511,6 +541,19 @@ namespace MbStudio.app.ViewModels
                     Log($"点表地址跨度 {span} 超过 125，无法开始采集：请把点表拆成多段（分段读要另外实现）", LogManage.LogLevel.warning);
             }
         }
+        /// <summary>
+        /// 对端关闭连接后的统一收尾：停采集、释放 transport、把界面置回未连接。
+        /// </summary>
+        private async Task HandleConnectionLostAsync()
+        {
+            if (!IsConnected) return;
+
+            Log("连接已被对端关闭，请重新打开。", LogManage.LogLevel.warning);
+
+            await StopAndCloseAsync();   // 停轮询 + 清空 _poller/_master/_transport + Dispose
+            SetConnected(false);         // 灯变红、点表置未连接、按钮状态刷新
+        }
+
 
         // ================= 打开 / 关闭串口 =================
 
@@ -521,35 +564,57 @@ namespace MbStudio.app.ViewModels
                 await CloseTransportAsync();
                 return;
             }
-
-            string? portName = PortName;
-            if (string.IsNullOrEmpty(portName))
+            IModbusFrameCodec codec;
+            IModbusTransport transport;
+            string target;
+            if (IsTcpMod)
             {
-                Log("未发现可用串口：检查 USB 转 485 是否插好、驱动是否已安装。", LogManage.LogLevel.warning);
-                return;
+                string host = IpAdress.Trim();
+                if (string.IsNullOrEmpty(host))
+                {
+                    Log("请填写设备 IP 地址。", LogManage.LogLevel.warning);
+                    return;
+                }
+                if(!int.TryParse(TcpPortText,out int port) || port <1 || port > 65535)
+                {
+                    Log("端口必须是 1~65535 的整数。", LogManage.LogLevel.warning);
+                    return;
+                }
+                transport = new TcpModbusTransport(host, port);
+                codec = new ModbusTcpCodec();
+                target = $"{host}:{port}";
             }
-
-            try
+            else
             {
+                string? portName = PortName;
+                if (string.IsNullOrEmpty(portName))
+                {
+                    Log("未发现可用串口：检查 USB 转 485 是否插好、驱动是否已安装。", LogManage.LogLevel.warning);
+                    return;
+                }
                 // 参数组合不合法（波特率越界、数据位 5/6）会在构造函数里就抛 ArgumentException，
                 // 所以 new 和 Open 必须在同一个 try 里
-                IModbusTransport transport = new SerialRtuTransport(
+                transport = new SerialRtuTransport(
                     portName,
                     int.Parse(BaudRateText),
                     ToParity(ParityText),
                     int.Parse(DataBitsText),
                     ToStopBits(StopBitsText));
-
+                codec = new ModbusRtuCodec();
+                target = portName;
+            }
+            try
+            {
                 transport.Open();
 
                 _transport = transport;
-                _master = new ModbusRtuMaster(transport, _codec);
+                _master = new ModbusRtuMaster(transport, codec);
 
                 // 调度层持有 master：所有读写都从它出去，VM 这层不再碰锁和 Task
                 _poller = new PollingService(_master);
 
-                SetConnected(true);
-                Log($"已打开：{portName}", LogManage.LogLevel.Info);
+                SetConnected(true,target);
+                Log($"已打开：{target}", LogManage.LogLevel.Info);
             }
             catch (Exception ex)
             {
@@ -557,9 +622,9 @@ namespace MbStudio.app.ViewModels
                 _transport = null;
                 _master = null;
                 _poller = null;
-
+                transport.Dispose();
                 SetConnected(false);
-                Log($"打开失败：{DescribeOpenError(ex, portName)}", LogManage.LogLevel.error);
+                Log($"打开失败：{DescribeOpenError(ex, target)}", LogManage.LogLevel.error);
             }
         }
 
@@ -597,9 +662,9 @@ namespace MbStudio.app.ViewModels
         /// 连接状态真的变了之后：改状态、清点表、存可用参数、刷统计。
         /// 按钮亮灭不在这一层——那是命令的 CanExecute 的事，WPF 自己问。
         /// </summary>
-        private void SetConnected(bool connected)
+        private void SetConnected(bool connected,string?endPoint = null)
         {
-            ConnectionPort = connected ? PortName : null;
+            ConnectionPort = connected ? (endPoint ?? PortName) : null;
             IsConnected = connected;
 
             if (!connected)
@@ -705,6 +770,7 @@ namespace MbStudio.app.ViewModels
             }
             catch (ModbusSlaveException ex)
             {
+
                 // 从站明确拒绝：它活着，只是不执行这个请求（功能码不支持、地址越界、值非法）。
                 // 这是最该弹出来的一类 —— 用户能立刻知道"我选的功能码这个从站根本不支持"，
                 // 而不是盯着日志猜。应答帧已经完整收到并解析过，报文框照样显示。
@@ -720,11 +786,13 @@ namespace MbStudio.app.ViewModels
             }
             catch (Exception ex)
             {
-                // 其余是通讯故障（超时 / CRC 错 / 端口掉了）。
-                // 手动操作一次一个，弹窗不会刷屏；采集循环里绝不弹 —— 那是 500ms 一次。
                 ShowFrames(master.LastRequestHex, master.LastResponseHex, "读取失败：" + ex.Message);
                 ShowError("通讯失败", ex.Message, LogManage.LogLevel.error);
+
+                if (_transport is not null && !_transport.IsOpen)
+                    await HandleConnectionLostAsync();
             }
+
             finally
             {
                 _busy = false;
@@ -754,11 +822,51 @@ namespace MbStudio.app.ViewModels
             if (!TryReadInputs(out byte slaveId, out byte functionCode, out ushort address, out ushort quantity))
                 return;
 
-            if (!ushort.TryParse(WriteValueText, out ushort value))
+            ushort value = 0;
+            bool[]? coilBits = null;
+            ushort[]? regValues = null;
+
+            if (functionCode == 0x0F)
+            {
+                string bits = WriteValueText.Trim();
+                if (bits.Length != quantity)
+                {
+                    Log($"位串长度必须等于数量 {quantity}", LogManage.LogLevel.warning);
+                    return;
+                }
+                if (bits.Any(c => c != '0' && c != '1'))
+                {
+                    Log("位串只能包含 0 和 1，例如 1011", LogManage.LogLevel.warning);
+                    return;
+                }
+                coilBits = bits.Select(c => c == '1').ToArray();
+            }
+            else if (functionCode == 0x10)
+            {
+                string[] parts = WriteValueText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (parts.Length != quantity)
+                {
+                    Log($"寄存器值个数必须等于数量 {quantity}，用逗号分隔", LogManage.LogLevel.warning);
+                    return;
+                }
+
+                regValues = new ushort[parts.Length];
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    if (!ushort.TryParse(parts[i], out regValues[i]))
+                    {
+                        Log($"第 {i + 1} 个寄存器值不是 0~65535 的整数：{parts[i]}", LogManage.LogLevel.warning);
+                        return;
+                    }
+                }
+            }
+            else if (!ushort.TryParse(WriteValueText, out value))
             {
                 Log("写入值必须是 0~65535 的整数", LogManage.LogLevel.warning);
                 return;
             }
+
+
 
             _busy = true;
             CommandManager.InvalidateRequerySuggested();
@@ -780,27 +888,21 @@ namespace MbStudio.app.ViewModels
 
                     case 0x10:
                     {
-                        // 演示用：把「写入值」当起始值，连着写 quantity 个
-                        ushort[] values = Enumerable.Range(0, quantity)
-                            .Select(i => unchecked((ushort)(value + i)))
-                            .ToArray();
+                            ushort[] values = regValues!;
 
-                        await poller.WriteMultipleRegistersAsync(slaveId, address, values);
-                        text = $"写入成功：{values.Length} 个寄存器 = {string.Join(", ", values)}";
-                        break;
-                    }
+                            await poller.WriteMultipleRegistersAsync(slaveId, address, values);
+                            text = $"写入成功：{values.Length} 个寄存器 = {string.Join(", ", values)}";
+                            break;
+                        }
 
                     case 0x0F:
                     {
-                        // 演示用：奇数位 ON、偶数位 OFF，位序错了立刻看得出来
-                        bool[] coils = Enumerable.Range(0, quantity)
-                            .Select(i => i % 2 == 1)
-                            .ToArray();
+                            bool[] coils = coilBits!;
 
-                        await poller.WriteMultipleCoilsAsync(slaveId, address, coils);
-                        text = $"写入成功：{coils.Length} 个线圈 = {string.Join(",", coils.Select(c => c ? 1 : 0))}";
-                        break;
-                    }
+                            await poller.WriteMultipleCoilsAsync(slaveId, address, coils);
+                            text = $"写入成功：{coils.Length} 个线圈 = {string.Join(",", coils.Select(c => c ? 1 : 0))}";
+                            break;
+                        }
 
                     default:
                         throw new InvalidOperationException($"功能码 0x{functionCode:X2} 不是写操作");
@@ -824,7 +926,11 @@ namespace MbStudio.app.ViewModels
             {
                 ShowFrames(master.LastRequestHex, master.LastResponseHex, "写入失败：" + ex.Message);
                 ShowError("通讯失败", ex.Message, LogManage.LogLevel.error);
+
+                if (_transport is not null && !_transport.IsOpen)
+                    await HandleConnectionLostAsync();
             }
+
             finally
             {
                 _busy = false;
@@ -943,11 +1049,21 @@ namespace MbStudio.app.ViewModels
 
                 _uiPost(() =>
                 {
-                    foreach (TagRow tag in Tags) tag.MarkFailure("通讯失败");
                     Log("采集失败：" + message, LogManage.LogLevel.error);
-                    RefreshStatus();
+
+                    if (_transport is not null && !_transport.IsOpen)
+                    {
+                        // 断线：走统一收尾，会顺带停掉轮询、置 IsPolling/IsConnected 为 false
+                        _ = HandleConnectionLostAsync();
+                    }
+                    else if (IsConnected)
+                    {
+                        foreach (TagRow tag in Tags) tag.MarkFailure("通讯失败");
+                        RefreshStatus();
+                    }
                 });
             }
+
         }
 
         // ================= 输入校验 =================
